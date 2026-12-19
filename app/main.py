@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from app.api import router
+from app.config import get_settings
+from app.db import initialize_database
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    initialize_database()
+    yield
+
+
+app = FastAPI(
+    title="Recovr",
+    description="Lost-and-found reporting with OpenCV-powered image matching.",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+upload_dir = get_settings().upload_dir
+upload_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
+app.include_router(router, prefix="/api")
+app.include_router(router, prefix="/api/v1")
+
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request, "index.html")
