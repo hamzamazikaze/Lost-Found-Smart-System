@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recovr | {{ title }}</title>
+<style>
+    *{box-sizing:border-box}body{font:16px/1.5 'Segoe UI',sans-serif;color:#18323b;background:#eff3ef;
+    max-width:1040px;margin:auto;padding:3vw}header,section,article{padding:22px;border-radius:16px;background:white}
+    header{background:#103e42;color:white}h1,h2,h3,p{margin:0 0 10px}strong{color:#a3e6bb;font-size:36px}
+    main,.colors{display:grid;grid-template-columns:1fr 1fr;gap:14px}main,section{margin:16px 0}
+    .colors{grid-template-columns:repeat(4,1fr);font:13px/1.6 monospace;gap:6px}
+    i{display:block;height:34px;border:1px solid #ddd;border-radius:6px}
+    img,table{width:100%}.photo img{object-fit:contain;height:330px;background:#eef1ef}
+    .photo img{display:none}
+    #orb:checked~main .dots,#original:checked~main .original,#cut:checked~main .cut{display:block}
+    label{cursor:pointer;font-weight:bold}td,th{text-align:left;padding:10px 4px;border-bottom:1px solid #ddd}
+    th,a{color:#156656}section{overflow:auto}meter{accent-color:#156656}article{min-width:0;overflow-wrap:anywhere}
+
+
+header {overflow-wrap:anywhere}
+main:has(article:only-child){grid-template-columns:1fr}
+label {display:inline-block;padding:6px 10px;border-radius:8px}
+input:checked+label {background:#d2eee1}
+button {background:white;color:#103e42;border:none;padding:10px;cursor:pointer;border-radius:6px}
+@media print {button{display:none} section{break-inside:avoid} }
+@media screen {
+  body {width:min(100%,430px);padding:10px;font-size:14px}
+  header,section {padding:13px;border-radius:12px}
+  header {font-size:12px}
+  header h1 {font-size:22px;line-height:1.2;margin-top:8px}
+  header strong {font-size:28px;display:block}
+  header button {padding:8px;font-size:12px}
+  section {margin:10px 0}
+  h2 {font-size:19px}
+  h3 {font-size:16px}
+  main {margin:10px 0;gap:12px;grid-template-columns:minmax(0,1fr)}
+  article {padding:0}
+  article + article {border-top:1px solid #ddd;padding-top:12px}
+  .photo img {height:clamp(140px,42vw,215px)}
+  .colors {grid-template-columns:repeat(4,minmax(0,1fr));font-size:clamp(10px,2.9vw,13px);gap:4px}
+  i {height:24px}
+  label {font-size:12px;padding:10px 4px}
+  input[type=radio] {position:absolute;opacity:0}
+  input:focus-visible+label {outline:2px solid #156656}
+  td,th {font-size:12px;padding:8px 2px;overflow-wrap:anywhere}
+  table {table-layout:fixed}
+  th:first-child {width:42%}
+}
+</style>
+{% macro percent(v) %}{{ "%.2f"|format(v*100) }} %{% endmacro %}
+<header>
+<button style="float:right" onclick="window.print()">Imprimer / PDF</button>
+RECOVR &nbsp; / &nbsp; {{ "PERDU" if kind == "lost" else "TROUVÉ" }}
+<h1>{{ title }}</h1>
+{% if score %}
+<strong>{{ percent(total) }}</strong> · {{ "Correspondance possible" if retained else "Correspondance non retenue" }}
+<p>Score recalculé à l’ouverture · Seuil {{ percent(threshold) }}</p>
+{% else %}
+Analyse de votre photo · {{ "DINOv2 et OpenCV" if dino else "OpenCV" }}
+{% endif %}
+</header>
+<section>
+<h2>Objet et couleurs</h2>
+<input id="original" name="view" type="radio"><label for="original">Ma photo</label>
+<input id="cut" name="view" type="radio" checked><label for="cut">Objet isolé</label>
+<input id="orb" name="view" type="radio"><label for="orb">Points ORB</label>
+<main>{% for card in cards %}{{ card }}{% endfor %}</main>
+<p>Les quatre couleurs dominantes indiquent la part des pixels de l’objet dans chaque classe HSV. Le fond est exclu.</p>
+{% if score %}
+La silhouette utilise la couleur dominante. La photo de la personne qui a trouvé l’objet reste privée.
+{% else %}
+Pour comparer deux objets, ouvrez « View rapport » depuis une notification de correspondance.
+{% endif %}
+</section>
+{% if score %}
+<section>
+<h2>Points communs</h2>
+<p>{{ score.mutual_matches }} paires ORB ·
+{% if estimated %}{{ score.inliers }} validées par RANSAC{% else %}RANSAC sans estimation fiable (4 paires minimum){% endif %}</p>
+<img src="{{ lines }}" alt="Correspondances entre les points ORB">
+<p>Jaune · non vérifiée &nbsp; Vert · validée &nbsp; Rouge · rejetée</p>
+</section>
+<section>
+<h2>Calcul du score</h2>
+{% set w = score.weights %}
+<table>
+<tr><th>Critère</th><th>Similarité</th><th>Poids</th></tr>
+{% if score.dino_score is not none %}<tr><td>DINOv2</td><td>{{ percent(score.dino_score) }}</td><td>{{ percent(w.dino) }}</td></tr>{% endif %}
+{% for label, value, weight in [("ORB et RANSAC",score.feature_score,w.orb),("Couleur HSV + HS",score.color_score,w.color),("Luminosité",score.hash_score,w.luminosity)] %}
+<tr><td>{{ label }}</td><td>{{ percent(value) }}</td><td>{{ percent(weight) }}</td></tr>
+{% endfor %}
+</table>
+{% if not w.orb %}<p>Moins de 8 paires ORB. Ce critère est exclu et les autres poids sont recalculés.</p>{% endif %}
+<p>Score visuel {{ percent(score.score) }} · Catégorie +{{ (bonus.category*100)|round|int }} pts · Zone +{{ (bonus.campus_zone*100)|round|int }} pts · Date +{{ (bonus.event_date*100)|round|int }} pts</p>
+Le résultat est plafonné à 100 %. La ressemblance ne confirme pas l’identité de l’objet.
+</section>
+{% endif %}
+</html>

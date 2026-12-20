@@ -60,7 +60,17 @@ def ensure_local_image(item: dict) -> Path:
 
     image_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with urllib.request.urlopen(image_url, timeout=15) as response:
+        settings = get_settings()
+        request = urllib.request.Request(image_url)
+        if settings.storage_backend == "supabase" and settings.supabase_url:
+            bucket = settings.supabase_storage_bucket
+            name = quote(image_path.name)
+            url = f"{settings.supabase_url}/storage/v1/object/authenticated/{bucket}/{name}"
+            request = urllib.request.Request(url, headers={
+                "apikey": settings.supabase_service_role_key,
+                "Authorization": f"Bearer {settings.supabase_service_role_key}",
+            })
+        with urllib.request.urlopen(request, timeout=15) as response:
             image_path.write_bytes(response.read())
     except (urllib.error.URLError, TimeoutError) as exc:
         raise ValueError(f"Unable to download image: {image_url}") from exc
@@ -109,4 +119,4 @@ def upload_to_supabase_storage(
     except urllib.error.URLError as exc:
         raise ValueError(f"Supabase image upload failed: {exc.reason}") from exc
 
-    return f"{settings.supabase_url}/storage/v1/object/public/{bucket}/{object_path}"
+    return f"{settings.supabase_url}/storage/v1/object/authenticated/{bucket}/{object_path}"

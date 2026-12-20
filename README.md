@@ -207,3 +207,29 @@ tests/                   matcher and API tests
 ## Portfolio Positioning
 
 Use the copy in [docs/PORTFOLIO_COPY.md](docs/PORTFOLIO_COPY.md) for resume bullets, a personal website description, and a GitHub tagline.
+
+## Local DINOv2 matching
+
+Install the optional environment and download the model once from the project directory.
+
+```powershell
+python -m pip install -r requirements-dino.txt
+python -c "from huggingface_hub import snapshot_download; snapshot_download('facebook/dinov2-small', allow_patterns=['config.json','preprocessor_config.json','model.safetensors'])"
+python -m uvicorn app.main:app --port 8083
+```
+
+Inference uses local files only. Set LOSTFOUND_DINO=off to disable it. Without the model or its packages the application falls back to OpenCV. The hybrid visual score uses 55% DINOv2 cosine similarity and 45% OpenCV (ORB with RANSAC, average hash and HSV). With fewer than eight mutual pairs, the hybrid score drops ORB and normalizes the remaining weights. Color averages full HSV correlation and hue/saturation overlap. Unknown zones earn no bonus. A cosine below 0.60 requires geometric support. Metadata bonuses and the configured threshold apply afterward. These are initial heuristics. Validate on labelled photos before relying on matches to distinguish identical models.
+
+### Foreground segmentation
+
+Keep U2-Net Small in the local model directory. Run these commands once from the repository root.
+
+```powershell
+New-Item -ItemType Directory -Force work/models
+curl.exe -fL https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx -o work/models/u2netp.onnx
+Get-FileHash work/models/u2netp.onnx
+```
+
+Expected SHA256 is 309C8469258DDA742793DCE0EBEA8E6DD393174F89934733ECC8B14C76F4DDD8.
+Restart the server after adding the file. Without the model, the fallback uses Otsu thresholding.
+Run `python inspect_match.py` to inspect the mask in `work/vision/comparison.html`.

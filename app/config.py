@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str | None
@@ -24,8 +27,8 @@ class Settings:
 def get_settings() -> Settings:
     return Settings(
         database_url=os.getenv("DATABASE_URL") or None,
-        db_path=Path(os.getenv("LOSTFOUND_DB_PATH", "data/lost_found.db")),
-        upload_dir=Path(os.getenv("LOSTFOUND_UPLOAD_DIR", "data/uploads")),
+        db_path=Path(os.getenv("LOSTFOUND_DB_PATH", DATA_DIR / "lost_found.db")),
+        upload_dir=Path(os.getenv("LOSTFOUND_UPLOAD_DIR", DATA_DIR / "uploads")),
         match_threshold=float(os.getenv("LOSTFOUND_MATCH_THRESHOLD", "0.42")),
         session_cookie_name=os.getenv("LOSTFOUND_SESSION_COOKIE", "recovr_session"),
         session_days=int(os.getenv("LOSTFOUND_SESSION_DAYS", "7")),

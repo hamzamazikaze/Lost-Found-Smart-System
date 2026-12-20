@@ -13,7 +13,10 @@ def find_matches_for_item(item_id: str, limit: int = 5) -> list[MatchResult]:
         return []
     target_kind = "found" if item["kind"] == "lost" else "lost"
     matcher = ImageMatcher()
-    query_signature = matcher.signature(matcher.load_image(ensure_local_image(item)))
+    try:
+        query_signature = matcher.file_signature(ensure_local_image(item))
+    except ValueError:
+        return []
     return _rank_candidates(matcher, query_signature, target_kind, item_id, limit, query_item=item)
 
 
@@ -35,23 +38,27 @@ def _rank_candidates(
     limit: int,
     query_item: dict | None,
 ) -> list[MatchResult]:
-    settings = get_settings()
     candidates = list_items(kind=target_kind, limit=100)
     results = []
 
     for candidate in candidates:
         if candidate["id"] == excluded_item_id:
             continue
+        if query_item and candidate["owner_id"] == query_item["owner_id"]:
+            continue
         try:
-            score = matcher.compare(
-                query_signature,
-                matcher.signature(matcher.load_image(ensure_local_image(candidate))),
-            )
+            other = matcher.file_signature(ensure_local_image(candidate))
+            # Always estimate geometry from lost to found, regardless of posting order.
+            if query_item and query_item["kind"] == "found":
+                score = matcher.compare(other, query_signature)
+            else:
+                score = matcher.compare(query_signature, other)
         except ValueError:
             continue
 
-        combined_score = _combined_score(query_item, candidate, score.score)
-        if combined_score >= settings.match_threshold:
+        # Metadata alone must not override weak visual evidence.
+        combined_score, accepted = match_decision(query_item, candidate, score)
+        if accepted:
             explanation = f"{score.explanation}, metadata={combined_score - score.score:+.2f}"
             results.append(
                 MatchResult(
@@ -64,15 +71,27 @@ def _rank_candidates(
     return sorted(results, key=lambda result: result.score, reverse=True)[:limit]
 
 
+def passes_visual_filter(score):
+    return score.dino_score is None or score.dino_score >= 0.60 or bool(score.feature_score)
+
+
+def metadata_bonuses(query_item, candidate):
+    return {
+        "category": 0.08 if query_item.get("category") == candidate.get("category") else 0,
+        "campus_zone": 0.05 if query_item.get("campus_zone") not in (None, "", "other")
+        and query_item["campus_zone"] == candidate.get("campus_zone") else 0,
+        "event_date": 0.04 if query_item.get("event_date")
+        and query_item.get("event_date") == candidate.get("event_date") else 0,
+    }
+
+
 def _combined_score(query_item: dict | None, candidate: dict, image_score: float) -> float:
     if not query_item:
         return image_score
+    bonus = sum(metadata_bonuses(query_item, candidate).values())
+    return round(min(1.0, image_score + bonus), 4)
 
-    metadata_bonus = 0.0
-    if query_item.get("category") == candidate.get("category"):
-        metadata_bonus += 0.08
-    if query_item.get("campus_zone") == candidate.get("campus_zone"):
-        metadata_bonus += 0.05
-    if query_item.get("event_date") and query_item.get("event_date") == candidate.get("event_date"):
-        metadata_bonus += 0.04
-    return round(min(1.0, image_score + metadata_bonus), 4)
+def match_decision(query_item, candidate, score):
+    """One decision for automatic matching and the diagnostic report."""
+    total = _combined_score(query_item, candidate, score.score)
+    return total, passes_visual_filter(score) and total >= get_settings().match_threshold

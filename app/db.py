@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS items (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS notifications (
+    lost_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    found_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    PRIMARY KEY (lost_id, found_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
@@ -59,6 +65,7 @@ def connect(db_path: Path | None = None):
     path = db_path or settings.db_path
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
+    connection.execute("PRAGMA foreign_keys = ON")
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -73,9 +80,11 @@ def initialize_database(db_path: Path | None = None) -> None:
     with connect(db_path) as connection:
         for statement in _schema_statements():
             execute(connection, statement)
+        _ensure_column(connection, "notifications", "score", "DOUBLE PRECISION")
         _ensure_column(connection, "items", "owner_id", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(connection, "items", "campus_zone", "TEXT NOT NULL DEFAULT 'other'")
         _ensure_column(connection, "items", "event_date", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(connection, "items", "share_contact", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(connection, "items", "image_url", "TEXT NOT NULL DEFAULT ''")
 
 

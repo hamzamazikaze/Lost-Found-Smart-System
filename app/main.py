@@ -34,11 +34,25 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 upload_dir = get_settings().upload_dir
 upload_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
-app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
+
 app.include_router(router, prefix="/api")
 app.include_router(router, prefix="/api/v1")
 
 
+@app.middleware("http")
+async def prevent_private_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse(request, "index.html")
+    versions = {
+        name: (BASE_DIR / "static" / name).stat().st_mtime_ns
+        for name in ("app.js", "styles.css")
+    }
+    return templates.TemplateResponse(
+        request, "index.html", {"versions": versions}, headers={"Cache-Control": "no-cache"}
+    )

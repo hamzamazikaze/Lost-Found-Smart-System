@@ -23,9 +23,9 @@ def create_item(item: ItemCreate) -> dict:
             INSERT INTO items (
                 id, owner_id, kind, title, description, category, color, location,
                 campus_zone, event_date, owner_name, contact, status, image_path,
-                image_url, created_at
+                image_url, created_at, share_contact
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
             """,
             (
                 item_id,
@@ -43,6 +43,7 @@ def create_item(item: ItemCreate) -> dict:
                 item.image_path,
                 item.image_url,
                 created_at,
+                int(item.kind == "found"),
             ),
         )
         row = execute(connection, "SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
@@ -192,7 +193,8 @@ def resolve_item(item_id: str) -> dict | None:
 
 def update_item(item_id: str, owner_id: str, updates: dict) -> dict | None:
     allowed_fields = {
-        "kind",
+        "contact",
+        "share_contact",
         "title",
         "description",
         "category",
@@ -234,3 +236,34 @@ def delete_item(item_id: str, owner_id: str) -> bool:
             (item_id, owner_id),
         )
     return cursor.rowcount > 0
+
+
+def sync_notifications(item: dict, matches) -> None:
+    is_lost = item["kind"] == "lost"
+    column = "lost_id" if is_lost else "found_id"
+    with connect() as connection:
+        execute(connection, f"DELETE FROM notifications WHERE {column} = ?", (item["id"],))
+        for match in matches:
+            lost, found = (item, match.item) if is_lost else (match.item, item)
+            if lost["owner_id"] == found["owner_id"]:
+                continue
+            execute(connection, """
+                INSERT INTO notifications (lost_id, found_id, score)
+                VALUES (?, ?, ?) ON CONFLICT (lost_id, found_id) DO UPDATE SET score = excluded.score
+            """, (lost["id"], found["id"], match.score))
+
+
+def list_notifications(user_id: str) -> list[dict]:
+    with connect() as connection:
+        rows = execute(connection, """
+            SELECT l.title, u.display_name AS finder, f.contact, n.lost_id, n.found_id, n.score
+            FROM notifications n
+            JOIN items l ON l.id = n.lost_id
+            JOIN items f ON f.id = n.found_id
+            JOIN users u ON u.id = f.owner_id
+            WHERE l.owner_id = ? AND f.owner_id <> l.owner_id
+              AND l.kind = 'lost' AND f.kind = 'found' AND f.share_contact = 1
+              AND l.status = 'open' AND f.status = 'open'
+            ORDER BY COALESCE(n.score, 0) DESC, f.created_at DESC
+        """, (user_id,)).fetchall()
+    return [dict(row) for row in rows]

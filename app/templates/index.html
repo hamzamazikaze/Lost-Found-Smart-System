@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Recovr</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v={{ versions['styles.css'] }}" />
   </head>
   <body>
     <section class="landing-page" data-view="landing">
@@ -12,7 +12,6 @@
         <a class="wordmark" href="#home" aria-label="Recovr home">Recovr</a>
         <nav aria-label="Landing navigation">
           <a href="#how">How it works</a>
-          <a href="#recent">Recent items</a>
           <a href="/docs">API docs</a>
           <button
             type="button"
@@ -33,10 +32,8 @@
               A community-driven lost-and-found logbook that compares uploaded photos
               against open reports using computer vision.
             </p>
-            <form class="hero-search" data-action="hero-search">
-              <input name="q" placeholder="Search items, colors, buildings..." />
-              <button type="submit">Browse lost items</button>
-            </form>
+            <button type="button" data-action="show-login" data-session-label="cta"
+              data-guest-label="Create account">Create account</button>
           </div>
           <aside class="polaroid-stack" aria-label="Sample listing sketch">
             <div class="photo-card main-photo">
@@ -72,37 +69,17 @@
             <article>
               <strong>3</strong>
               <h3>Recover</h3>
-              <p>Likely matches are surfaced while contact details stay hidden in public views.</p>
+              <p>When a photo matches your lost item, check Notifications for the finder’s contact.</p>
             </article>
           </div>
         </section>
 
-        <section class="recent-section" id="recent">
-          <div class="recent-heading">
-            <div>
-              <p class="eyebrow">Recently posted</p>
-              <h2>See what the board is already holding.</h2>
-            </div>
-            <button
-              type="button"
-              data-action="show-login"
-              data-session-label="cta"
-              data-guest-label="Create account"
-            >Create account</button>
-          </div>
-          <p class="recent-copy">
-            New visitors can scan open reports before signing in. Creating an account lets them
-            post their own item, run visual matching, and respond through the recovery flow.
-          </p>
-          <p class="form-note" id="landing-status" role="status"></p>
-          <div class="landing-items" id="landing-items"></div>
-        </section>
       </main>
     </section>
 
     <section class="auth-page hidden" data-view="auth" aria-labelledby="login-title">
       <a class="wordmark corner-mark" href="#home" data-action="show-landing">Recovr</a>
-      <form class="login-card" id="login-form">
+      <form class="login-card" id="login-form" method="post">
         <p class="eyebrow" id="auth-eyebrow">Secure access</p>
         <h1 id="login-title">Open your Recovr log.</h1>
         <p id="auth-copy">
@@ -141,32 +118,23 @@
           </span>
         </a>
         <nav aria-label="App navigation">
-          <a class="nav-link active" href="#browse" data-app-page-link="board">Browse</a>
-          <a class="nav-link" href="#report" data-app-page-link="board">Post item</a>
-          <a class="nav-link" href="#mine" data-app-page-link="mine">My posts</a>
-          <a class="nav-link" href="/docs">API docs</a>
+          <a class="nav-link active" href="#report" data-app-page-link="board">New report</a>
+          <a class="nav-link" href="#mine" data-app-page-link="mine">My reports</a>
+          <a class="nav-link" href="#notifications" data-app-page-link="alerts">Notifications <span id="alert-count">0</span></a>
         </nav>
         <div class="ledger-note">
           <span id="session-name">Signed in</span>
-          <p>Search open reports or add a listing with a photo for visual matching.</p>
+          <p>Only you can view your reports and photos.</p>
           <button type="button" class="text-button align-start" data-action="logout">Log out</button>
         </div>
       </aside>
 
       <main class="page">
-        <section class="app-header">
-          <div>
-            <p class="eyebrow">Active recovery board</p>
-            <h1>Matches, reports, and clues.</h1>
-          </div>
-          <button type="button" data-action="show-landing">View landing</button>
-        </section>
-
         <section class="workspace" data-app-page="board">
           <section class="panel submit-panel" id="report">
             <div class="section-heading">
-              <p class="label">New report</p>
-              <h2>Post a listing</h2>
+              <p class="label">Private report</p>
+              <h2>New report</h2>
             </div>
             <form id="item-form">
               <div class="segmented">
@@ -210,48 +178,55 @@
                 </label>
               </div>
               <label>
-                Details
-                <textarea name="description" placeholder="Stickers, scratches, brand, or other details" required></textarea>
+                Details (optional)
+                <textarea name="description" placeholder="Stickers, scratches, brand, or other details"></textarea>
               </label>
-              <p class="form-note">Your account name and email are attached privately and hidden from public listings.</p>
-              <label>
-                Photo
-                <input name="image" type="file" accept="image/*" required />
+              <label>Contact
+                <input name="contact" placeholder="Phone number or email" required maxlength="160" />
+                <small id="contact-note"></small>
               </label>
-              <button type="submit">Submit + match</button>
+              <div class="photo-field">
+                <label for="upload-photo">Photo</label>
+                <input id="upload-photo" name="image" type="file" accept="image/*" required />
+                <div class="mobile-photo">
+                  <button type="button" id="choose-photo">Upload photo</button>
+                  <button type="button" id="take-photo">Take photo</button>
+                  <input id="camera-photo" type="file" accept="image/*" capture="environment" hidden />
+                  <dialog id="camera-dialog" aria-labelledby="camera-title">
+                    <h2 id="camera-title">Take photo</h2>
+                    <video id="camera-live" playsinline muted autoplay hidden></video>
+                    <p id="camera-message" role="status"></p>
+                    <div class="camera-actions">
+                      <button type="button" id="camera-cancel">Cancel</button>
+                      <button type="button" id="camera-shoot" disabled>Capture</button>
+                    </div>
+                    <button type="button" id="camera-native" hidden>Use device camera</button>
+                  </dialog>
+                  <img id="photo-preview" alt="Selected photo" hidden />
+                  <span id="photo-name" role="status"></span>
+                </div>
+              </div>
+              <button type="submit">Submit report</button>
+              <div id="status" role="status"></div>
             </form>
           </section>
 
-          <section class="panel results-panel" id="browse">
-            <div class="section-heading">
-              <p class="label">Active listings</p>
-              <h2>Browse reports</h2>
-            </div>
-            <form id="search-form" class="search-form">
-              <input name="q" placeholder="Search title or description" />
-              <input name="campus_zone" placeholder="Campus zone" />
-              <button type="submit">Search</button>
-            </form>
-            <div class="toolbar" aria-label="Listing type filters">
-              <button class="filter active" data-kind="">All</button>
-              <button class="filter" data-kind="lost">Lost</button>
-              <button class="filter" data-kind="found">Found</button>
-            </div>
-            <div id="status"></div>
-            <div id="items" class="items"></div>
-          </section>
         </section>
-
+        <section class="manage-page hidden" data-app-page="alerts" id="notifications">
+          <div class="panel">
+            <div class="section-heading"><p class="label">Private matches</p><h2>Notifications</h2></div>
+            <div id="alert-list" aria-live="polite"></div>
+          </div>
+        </section>
         <section class="manage-page hidden" data-app-page="mine" id="mine">
           <section class="panel manage-panel">
             <div class="section-heading">
-              <p class="label">Your listings</p>
-              <h2>Manage posts</h2>
+              <p class="label">Report history</p>
+              <h2>My reports</h2>
             </div>
             <div class="manage-intro">
               <p class="small">
-                Review everything you have posted, including resolved items. Edit details,
-                update status, or remove posts that no longer belong on the board.
+                Edit, resolve or remove your private reports.
               </p>
               <button type="button" data-action="refresh-mine">Refresh</button>
             </div>
@@ -262,6 +237,6 @@
       </main>
     </div>
 
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v={{ versions['app.js'] }}"></script>
   </body>
 </html>

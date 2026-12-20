@@ -1,14 +1,10 @@
 const views = document.querySelectorAll("[data-view]");
 const loginForm = document.querySelector("#login-form");
 const itemForm = document.querySelector("#item-form");
-const searchForm = document.querySelector("#search-form");
-const landingItemsEl = document.querySelector("#landing-items");
-const landingStatus = document.querySelector("#landing-status");
-const itemsEl = document.querySelector("#items");
 const myItemsEl = document.querySelector("#my-items");
 const myStatusEl = document.querySelector("#my-status");
 const statusEl = document.querySelector("#status");
-const filters = document.querySelectorAll(".filter");
+
 const sessionName = document.querySelector("#session-name");
 const authStatus = document.querySelector("#auth-status");
 const authSubmit = document.querySelector("#auth-submit");
@@ -19,14 +15,9 @@ const appPageLinks = document.querySelectorAll("[data-app-page-link]");
 const appPages = document.querySelectorAll("[data-app-page]");
 const signupOnlyFields = document.querySelectorAll(".signup-only");
 
-let activeKind = "";
-let activeAppAnchor = "#browse";
-let activeAppPage = "board";
+
 let authMode = "login";
 let currentUser = null;
-let searchParams = new URLSearchParams();
-let pendingLandingSearch = "";
-
 function setView(name) {
   views.forEach((view) => {
     view.classList.toggle("hidden", view.dataset.view !== name);
@@ -36,15 +27,11 @@ function setView(name) {
     sessionName.textContent = currentUser
       ? `Signed in as ${currentUser.display_name}`
       : "Signed in";
-    setAppPage(activeAppPage, activeAppAnchor);
+    setAppPage("board");
   }
 
   if (name === "landing") {
     updateSessionLabels();
-    loadLandingItems().catch((error) => {
-      landingStatus.textContent = error.message;
-      landingStatus.className = "form-note error";
-    });
   }
 }
 
@@ -60,6 +47,7 @@ function setAuthMode(mode) {
     if (input) input.required = isSignup;
   });
 
+  document.querySelector("#login-title").textContent = isSignup ? "Create your account" : "Log in to Recovr";
   loginForm.password.autocomplete = isSignup ? "new-password" : "current-password";
   authEyebrow.textContent = isSignup ? "New account" : "Secure access";
   authCopy.textContent = isSignup
@@ -90,22 +78,18 @@ function updateSessionLabels(scope = document) {
   });
 }
 
-function setAppPage(pageName, activeHref = null) {
-  activeAppPage = pageName;
-  activeAppAnchor = activeHref || (pageName === "mine" ? "#mine" : "#browse");
+function setAppPage(pageName) {
+  loadNotifications();
   appPages.forEach((page) => {
     page.classList.toggle("hidden", page.dataset.appPage !== pageName);
   });
   appPageLinks.forEach((link) => {
     link.classList.toggle(
       "active",
-      link.dataset.appPageLink === pageName && link.getAttribute("href") === activeAppAnchor,
+      link.dataset.appPageLink === pageName,
     );
   });
 
-  if (pageName === "board") {
-    loadItems().catch((error) => setStatus(error.message, true));
-  }
   if (pageName === "mine") {
     loadMyItems().catch((error) => setMyStatus(error.message, true));
   }
@@ -116,9 +100,9 @@ function setAuthStatus(message, error = false) {
   authStatus.className = error ? "form-note error" : "form-note";
 }
 
-function requireSession(destination = "app") {
+function requireSession() {
   if (currentUser) {
-    setView(destination);
+
     return true;
   }
 
@@ -152,7 +136,9 @@ async function fetchJson(url, options = {}) {
   });
   const payload = response.status === 204 ? null : await response.json();
   if (!response.ok) {
-    throw new Error(payload?.detail || "Request failed");
+    const error = new Error(payload?.detail || "Request failed");
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
@@ -170,50 +156,13 @@ async function refreshSession() {
   }
 }
 
-async function loadItems() {
-  setStatus("Loading reports...");
-  const params = new URLSearchParams(searchParams);
-  if (activeKind) params.set("kind", activeKind);
-  const query = params.toString() ? `?${params.toString()}` : "";
-  const payload = await fetchJson(`/api/items${query}`);
-  const items = payload.items;
-
-  if (!items.length) {
-    itemsEl.innerHTML = renderEmptyState();
-    setStatus("No open reports yet.");
-    return;
-  }
-
-  setStatus(`${items.length} open report${items.length === 1 ? "" : "s"}`);
-  itemsEl.innerHTML = items.map(renderItem).join("");
-  document.querySelectorAll("[data-match-id]").forEach((button) => {
-    button.addEventListener("click", () => loadMatches(button.dataset.matchId));
-  });
-}
-
-async function loadLandingItems() {
-  landingStatus.textContent = "Loading recent reports...";
-  landingStatus.className = "form-note";
-  const payload = await fetchJson("/api/items?limit=6");
-  const items = payload.items;
-
-  if (!items.length) {
-    landingStatus.textContent = "No open reports yet. Create an account to post the first one.";
-    landingItemsEl.innerHTML = renderEmptyState();
-    return;
-  }
-
-  landingStatus.textContent = `${items.length} recent open report${items.length === 1 ? "" : "s"}`;
-  landingItemsEl.innerHTML = items.map(renderLandingItem).join("");
-  wireLoginButtons(landingItemsEl);
-  updateSessionLabels(landingItemsEl);
-}
-
 async function loadMyItems() {
   if (!currentUser) return;
 
-  setMyStatus("Loading your posts...");
+  setMyStatus("Loading your reports...");
+  const user = currentUser;
   const payload = await fetchJson("/api/items/mine");
+  if (currentUser !== user) return;
   const items = payload.items;
 
   if (!items.length) {
@@ -222,30 +171,15 @@ async function loadMyItems() {
     return;
   }
 
-  setMyStatus(`${items.length} post${items.length === 1 ? "" : "s"} on your account`);
+  setMyStatus(`${items.length} report${items.length === 1 ? "" : "s"} on your account`);
   myItemsEl.innerHTML = items.map(renderManageItem).join("");
-}
-
-function renderEmptyState() {
-  return `
-    <article class="empty-state">
-      <div class="sketch-scene mini">
-        <span class="sketch-sun"></span>
-        <span class="sketch-line a"></span>
-        <span class="sketch-line b"></span>
-        <span class="sketch-object"></span>
-      </div>
-      <h3>No entries on this page yet.</h3>
-      <p class="small">Post a lost or found item and Recovr will start looking for visual matches.</p>
-    </article>
-  `;
 }
 
 function renderManageEmptyState() {
   return `
     <article class="empty-state">
-      <h3>No posts yet.</h3>
-      <p class="small">Use the Post item form above to create your first lost or found report.</p>
+      <h3>No reports yet.</h3>
+      <p class="small">Choose New report to create your first lost or found report.</p>
     </article>
   `;
 }
@@ -278,28 +212,6 @@ function categoryOptions(selectedCategory) {
     .join("");
 }
 
-function renderLandingItem(item) {
-  return `
-    <article class="item-card landing-card" id="landing-item-${escapeHtml(item.id)}">
-      <div class="thumb">${renderItemImage(item)}</div>
-      <div class="meta">
-        <span class="pill">${escapeHtml(item.kind)}</span>
-        <span class="pill">${escapeHtml(item.category)}</span>
-        <span class="pill">${escapeHtml(item.color)}</span>
-      </div>
-      <h3>${escapeHtml(item.title)}</h3>
-      <p class="small">${escapeHtml(item.location)}</p>
-      <p class="small"><strong>Date:</strong> ${escapeHtml(item.event_date || "not set")}</p>
-      <button
-        type="button"
-        data-action="show-login"
-        data-session-label="match"
-        data-guest-label="Log in to match"
-      >Log in to match</button>
-    </article>
-  `;
-}
-
 function renderManageItem(item) {
   return `
     <article class="manage-card" id="manage-${escapeHtml(item.id)}">
@@ -313,12 +225,8 @@ function renderManageItem(item) {
       </div>
       <form class="manage-form" data-edit-id="${escapeHtml(item.id)}">
         <div class="two-column">
-          <label>
-            Type
-            <select name="kind">
-              <option value="lost" ${item.kind === "lost" ? "selected" : ""}>Lost item</option>
-              <option value="found" ${item.kind === "found" ? "selected" : ""}>Found item</option>
-            </select>
+          <label>${item.kind === "found" ? "Contact shared on match" : "Private contact"}
+            <input name="contact" required maxlength="160" value="${escapeHtml(item.contact || "")}" />
           </label>
           <label>
             Status
@@ -358,61 +266,16 @@ function renderManageItem(item) {
         </div>
         <label>
           Details
-          <textarea name="description" required>${escapeHtml(item.description)}</textarea>
+          <textarea name="description">${escapeHtml(item.description)}</textarea>
         </label>
         <div class="manage-actions">
+          <a class="report-link" target="_blank" rel="noopener" href="/api/items/${encodeURIComponent(item.id)}/report">View rapport</a>
           <button type="submit">Save changes</button>
           <button type="button" data-delete-id="${escapeHtml(item.id)}" class="danger-button">Delete</button>
         </div>
       </form>
     </article>
   `;
-}
-
-function renderItem(item) {
-  return `
-    <article class="item-card" id="item-${escapeHtml(item.id)}">
-      <div class="thumb">${renderItemImage(item)}</div>
-      <div class="meta">
-        <span class="pill">${escapeHtml(item.kind)}</span>
-        <span class="pill">${escapeHtml(item.category)}</span>
-        <span class="pill">${escapeHtml(item.color)}</span>
-      </div>
-      <h3>${escapeHtml(item.title)}</h3>
-      <p class="small">${escapeHtml(item.description)}</p>
-      <p class="small"><strong>Location:</strong> ${escapeHtml(item.location)}</p>
-      <p class="small"><strong>Date:</strong> ${escapeHtml(item.event_date || "not set")}</p>
-      <p class="small"><strong>Reporter:</strong> ${escapeHtml(item.owner_name || "Recovr user")}</p>
-      <p class="small"><strong>Privacy:</strong> contact hidden until match confirmation</p>
-      <button type="button" data-match-id="${escapeHtml(item.id)}">Find matches</button>
-      <div class="match-list" data-match-results="${escapeHtml(item.id)}"></div>
-    </article>
-  `;
-}
-
-async function loadMatches(itemId) {
-  const target = document.querySelector(`[data-match-results="${itemId}"]`);
-  target.innerHTML = '<p class="small">Scoring images...</p>';
-
-  try {
-    const matches = await fetchJson(`/api/items/${itemId}/matches`);
-    if (!matches.length) {
-      target.innerHTML = '<p class="small">No confident image matches yet.</p>';
-      return;
-    }
-
-    target.innerHTML = matches
-      .map(({ item, score, explanation }) => `
-        <div class="match">
-          <strong>${escapeHtml(item.title)}</strong>
-          <p class="small">${Math.round(score * 100)}% match - ${escapeHtml(explanation)}</p>
-          <p class="small">${escapeHtml(item.location)} - contact hidden until confirmation</p>
-        </div>
-      `)
-      .join("");
-  } catch (error) {
-    target.innerHTML = `<p class="small">${escapeHtml(error.message)}</p>`;
-  }
 }
 
 function wireLoginButtons(scope = document) {
@@ -422,6 +285,7 @@ function wireLoginButtons(scope = document) {
         setView("app");
         return;
       }
+      setAuthMode(button.dataset.sessionLabel === "cta" ? "signup" : "login");
       setView("auth");
     });
   });
@@ -432,7 +296,7 @@ wireLoginButtons();
 appPageLinks.forEach((link) => {
   link.addEventListener("click", (event) => {
     event.preventDefault();
-    setAppPage(link.dataset.appPageLink, link.getAttribute("href"));
+    setAppPage(link.dataset.appPageLink);
     const target = document.querySelector(link.getAttribute("href"));
     if (target && link.dataset.appPageLink === "board") {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -454,7 +318,14 @@ document.querySelectorAll("[data-action='logout']").forEach((button) => {
       await fetchJson("/api/auth/logout", { method: "POST" });
     } finally {
       currentUser = null;
-      myItemsEl.innerHTML = "";
+      notifications.replaceChildren();
+      document.querySelector("#alert-count").textContent = "0";
+      setStatus("");
+      setMyStatus("");
+      myItemsEl.replaceChildren();
+      itemForm.reset();
+      syncContact();
+
       updateSessionLabels();
       setView("landing");
     }
@@ -465,12 +336,6 @@ document.querySelectorAll("[data-action='refresh-mine']").forEach((button) => {
   button.addEventListener("click", () => {
     loadMyItems().catch((error) => setMyStatus(error.message, true));
   });
-});
-
-document.querySelector("[data-action='hero-search']").addEventListener("submit", (event) => {
-  event.preventDefault();
-  pendingLandingSearch = new FormData(event.currentTarget).get("q") || "";
-  requireSession();
 });
 
 loginForm.addEventListener("submit", async (event) => {
@@ -486,18 +351,153 @@ loginForm.addEventListener("submit", async (event) => {
     currentUser = payload.user;
     updateSessionLabels();
 
-    if (pendingLandingSearch) {
-      searchParams = new URLSearchParams({ q: pendingLandingSearch });
-      searchForm.q.value = pendingLandingSearch;
-      pendingLandingSearch = "";
-    }
-
     loginForm.reset();
     setAuthMode("login");
     setView("app");
   } catch (error) {
+    if (error.status === 401 && authMode === "login") {
+      setAuthStatus("Check your email and password. If you deleted your account, choose Create account first.", true);
+      return;
+    }
+    if (error.status === 409 && authMode === "signup") {
+      setAuthMode("login");
+      loginForm.password.value = "";
+      loginForm.password.focus();
+      setAuthStatus("This account already exists. Enter your original password to log in.", true);
+      return;
+    }
     setAuthStatus(error.message, true);
   }
+});
+
+const uploadPhoto = document.querySelector("#upload-photo");
+const cameraPhoto = document.querySelector("#camera-photo");
+const preview = document.querySelector("#photo-preview");
+const photoName = document.querySelector("#photo-name");
+let previewUrl;
+let selectedPhoto;
+
+function updatePhoto(file) {
+  selectedPhoto = file;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  preview.removeAttribute("src");
+  preview.hidden = !file;
+  photoName.textContent = file?.name || "";
+  uploadPhoto.required = !file;
+  if (file) {
+    previewUrl = URL.createObjectURL(file);
+    preview.src = previewUrl;
+  }
+}
+
+document.querySelector("#choose-photo").addEventListener("click", () => uploadPhoto.click());
+const cameraDialog = document.querySelector("#camera-dialog");
+const liveVideo = document.querySelector("#camera-live");
+const shoot = document.querySelector("#camera-shoot");
+const cameraMessage = document.querySelector("#camera-message");
+const nativeCamera = document.querySelector("#camera-native");
+let cameraRequest = 0;
+
+function stopStream(stream) {
+  stream?.getTracks().forEach(track => track.stop());
+}
+
+function releaseCamera() {
+  cameraRequest++;
+  stopStream(liveVideo.srcObject);
+  liveVideo.srcObject = null;
+  liveVideo.hidden = true;
+  shoot.disabled = true;
+}
+
+function closeCamera() {
+  releaseCamera();
+  if (cameraDialog.open) cameraDialog.close();
+}
+
+function cameraError(error) {
+  releaseCamera();
+  const messages = {
+    NotAllowedError: "Camera access blocked. Allow Camera in site settings, then try again.",
+    NotFoundError: "No camera detected. Connect a camera or upload a photo.",
+    NotReadableError: "Camera busy. Close other camera apps and try again.",
+  };
+  cameraMessage.textContent = messages[error.name] ||
+    "Camera unavailable here. Open the HTTPS link in Chrome or Safari, or upload a photo.";
+  nativeCamera.hidden = false;
+}
+
+document.querySelector("#take-photo").addEventListener("click", async () => {
+  const request = ++cameraRequest;
+  cameraMessage.textContent = "Allow camera access to start the preview.";
+  nativeCamera.hidden = true;
+  cameraDialog.showModal();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    cameraError({ name: "Unsupported" });
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 } },
+      audio: false,
+    });
+    if (request !== cameraRequest) return stopStream(stream);
+    liveVideo.srcObject = stream;
+    liveVideo.hidden = false;
+    liveVideo.muted = true;
+    await liveVideo.play();
+    if (request !== cameraRequest) return;
+    cameraMessage.textContent = "Center the item, then tap Capture.";
+    shoot.disabled = false;
+  } catch (error) {
+    if (request === cameraRequest) cameraError(error);
+  }
+});
+
+shoot.addEventListener("click", () => {
+  const request = cameraRequest;
+  const canvas = document.createElement("canvas");
+  canvas.width = liveVideo.videoWidth;
+  canvas.height = liveVideo.videoHeight;
+  if (!canvas.width || !canvas.height) {
+    cameraMessage.textContent = "Waiting for the camera. Try Capture again.";
+    return;
+  }
+  shoot.disabled = true;
+  canvas.getContext("2d").drawImage(liveVideo, 0, 0);
+  canvas.toBlob(blob => {
+    if (request !== cameraRequest) return;
+    if (!blob) return cameraError({ name: "CaptureFailed" });
+    uploadPhoto.value = "";
+    cameraPhoto.value = "";
+    updatePhoto(new File([blob], "camera.jpg", { type: "image/jpeg" }));
+    closeCamera();
+  }, "image/jpeg", 0.92);
+});
+
+document.querySelector("#camera-cancel").addEventListener("click", closeCamera);
+cameraDialog.addEventListener("cancel", closeCamera);
+nativeCamera.addEventListener("click", () => {
+  closeCamera();
+  cameraPhoto.click();
+});
+window.addEventListener("pagehide", closeCamera);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && cameraDialog.open) closeCamera();
+});
+
+for (const input of [uploadPhoto, cameraPhoto]) {
+  input.addEventListener("change", () => {
+    if (input.files.length) {
+      const other = input === uploadPhoto ? cameraPhoto : uploadPhoto;
+      other.value = "";
+    }
+    updatePhoto(uploadPhoto.files[0] || cameraPhoto.files[0]);
+  });
+}
+itemForm.addEventListener("reset", () => updatePhoto(null));
+uploadPhoto.addEventListener("invalid", () => {
+  photoName.textContent = "Upload a photo or take one with your camera.";
 });
 
 itemForm.addEventListener("submit", async (event) => {
@@ -506,17 +506,16 @@ itemForm.addEventListener("submit", async (event) => {
   setStatus("Saving report and checking for matches...");
 
   try {
-    const payload = await fetchJson("/api/items", {
+    const data = new FormData(itemForm);
+    if (selectedPhoto) data.set("image", selectedPhoto);
+    await fetchJson("/api/items", {
       method: "POST",
-      body: new FormData(itemForm),
+      body: data,
     });
     itemForm.reset();
-    const count = payload.matches.length;
-    setStatus(
-      `Saved "${payload.item.title}" with ${count} immediate match${count === 1 ? "" : "es"}.`,
-    );
-    await loadItems();
-    await loadMyItems();
+    syncContact();
+    setStatus("Saved privately in My reports.");
+    await loadNotifications();
   } catch (error) {
     setStatus(error.message, true);
   }
@@ -534,10 +533,9 @@ myItemsEl.addEventListener("submit", async (event) => {
       method: "PATCH",
       body: new FormData(form),
     });
-    setMyStatus("Post updated.");
-    await loadItems();
+    setMyStatus("Report updated.");
     await loadMyItems();
-    await loadLandingItems();
+    await loadNotifications();
   } catch (error) {
     setMyStatus(error.message, true);
   }
@@ -547,40 +545,63 @@ myItemsEl.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-delete-id]");
   if (!button) return;
 
-  const confirmed = window.confirm("Delete this post from Recovr?");
+  const confirmed = window.confirm("Delete this report from Recovr?");
   if (!confirmed) return;
 
-  setMyStatus("Deleting post...");
+  setMyStatus("Deleting report...");
   try {
     await fetchJson(`/api/items/${button.dataset.deleteId}`, {
       method: "DELETE",
     });
-    setMyStatus("Post deleted.");
-    await loadItems();
+    setMyStatus("Report deleted.");
     await loadMyItems();
-    await loadLandingItems();
+    await loadNotifications();
   } catch (error) {
     setMyStatus(error.message, true);
   }
 });
 
-searchForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  searchParams = new URLSearchParams(new FormData(searchForm));
-  for (const [key, value] of [...searchParams.entries()]) {
-    if (!String(value).trim()) searchParams.delete(key);
-  }
-  loadItems().catch((error) => setStatus(error.message, true));
-});
+const notifications = document.querySelector("#alert-list");
+let requestId = 0;
 
-filters.forEach((button) => {
-  button.addEventListener("click", () => {
-    activeKind = button.dataset.kind;
-    filters.forEach((filter) => filter.classList.remove("active"));
-    button.classList.add("active");
-    loadItems().catch((error) => setStatus(error.message, true));
-  });
-});
+async function loadNotifications() {
+  if (!currentUser) return;
+  const user = currentUser;
+  const id = ++requestId;
+  try {
+    const data = await fetchJson("/api/notifications");
+    if (currentUser !== user || id !== requestId) return;
+    const alerts = data.notifications;
+    document.querySelector("#alert-count").textContent = alerts.length;
+    const html = alerts.map(({ title, finder, contact, lost_id, found_id, score }) => `
+      <article>
+        <h3>${escapeHtml(title)}
+          ${Number.isFinite(score) ? `<span class="pill">${(score * 100).toFixed(2)}% match</span>` : ""}
+        </h3>
+        <p>Your item may have been found by <strong>${escapeHtml(finder)}</strong>.</p>
+        <p>Contact: <bdi>${escapeHtml(contact)}</bdi></p>
+        <a class="report-link" target="_blank" rel="noopener"
+           href="/api/items/${encodeURIComponent(lost_id)}/report?found_id=${encodeURIComponent(found_id)}">View rapport</a>
+      </article>`).join("") || "<p>No matches yet. We’ll notify you here when a found item matches your lost report.</p>";
+    if (notifications.innerHTML !== html) notifications.innerHTML = html;
+  } catch {
+    if (id === requestId && currentUser === user) {
+      notifications.textContent = "Could not refresh notifications.";
+      document.querySelector("#alert-count").textContent = "–";
+    }
+  }
+}
+
+function syncContact() {
+  document.querySelector("#contact-note").textContent = itemForm.elements.kind.value === "found"
+    ? "Your name and contact will be shared with people whose lost reports match."
+    : "Your contact stays private. Check Notifications for the finder’s details.";
+}
+itemForm.addEventListener("change", syncContact);
+syncContact();
+setInterval(() => {
+  if (!document.hidden && currentUser) loadNotifications();
+}, 20000);
 
 setAuthMode("login");
-refreshSession().finally(() => setView("landing"));
+refreshSession().finally(() => setView(currentUser ? "app" : "landing"));

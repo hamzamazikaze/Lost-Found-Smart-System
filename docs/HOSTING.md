@@ -14,7 +14,7 @@ This gives the portfolio project the behavior users expect: every device opens t
 ## 1. Create Supabase Resources
 
 1. Create a new Supabase project.
-2. In Storage, create a public bucket named `recovr-items`.
+2. In Storage, create a private bucket named `recovr-items`. For existing deployments, switch the bucket to private and remove anonymous read policies. Recovr serves images through its own access checks.
 3. In Project Settings, copy the Project URL.
 4. In Project Settings > API, copy the service role key.
 5. In Database > Connect, copy the **Shared Pooler / Session mode** Postgres connection string.

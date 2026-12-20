@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date
-from pathlib import Path
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Response, UploadFile
+
+from fastapi.responses import FileResponse, HTMLResponse
+
+from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.models import ItemCreate
@@ -19,17 +22,18 @@ from app.repository import (
     get_user_by_email,
     get_user_by_session,
     list_items,
+    list_notifications,
+    sync_notifications,
     resolve_item,
     update_item,
 )
 from app.security import hash_password, normalize_email, verify_password
-from app.services.image_store import save_upload
+from app.services.image_store import ensure_local_image, save_upload
 from app.services.matcher import ImageMatcher, VisionDependencyError
-from app.services.search import find_matches_for_image, find_matches_for_item
+from app.services.search import find_matches_for_item
 
 CATEGORIES = {"electronics", "clothing", "id_cards", "keys", "bags", "jewelry", "other"}
 IMAGE_UPLOAD = File(...)
-OPTIONAL_TARGET_KIND = Form(None)
 
 router = APIRouter()
 SESSION_COOKIE_NAME = get_settings().session_cookie_name
@@ -49,11 +53,9 @@ def public_item(item: dict) -> dict:
     hidden = dict(item)
     hidden.pop("owner_id", None)
     hidden.pop("contact", None)
-    if hidden.get("image_url"):
-        hidden["image_url"] = hidden["image_url"]
-    elif hidden.get("image_path"):
-        hidden["image_url"] = f"/uploads/{Path(hidden['image_path']).name}"
-    hidden["contact_policy"] = "hidden_until_match_confirmation"
+    hidden.pop("image_path", None)
+    hidden.pop("share_contact", None)
+    hidden["image_url"] = f"/api/items/{item['id']}/image"
     return hidden
 
 
@@ -88,17 +90,6 @@ def current_user(session_token: SessionCookie = None) -> dict:
 
 
 CurrentUser = Annotated[dict, Depends(current_user)]
-
-
-def public_matches(matches) -> list[dict]:
-    return [
-        {
-            "item": public_item(match.item),
-            "score": match.score,
-            "explanation": match.explanation,
-        }
-        for match in matches
-    ]
 
 
 def ensure_owner(item_id: str, user: dict) -> dict:
@@ -202,12 +193,19 @@ def api_my_items(
     if status not in {None, "open", "resolved"}:
         raise HTTPException(status_code=400, detail="status must be open or resolved")
     items = list_items(owner_id=user["id"], status=status, limit=100)
-    return {"items": [public_item(item) for item in items]}
+    results = []
+    for item in items:
+        result = public_item(item)
+        if item["kind"] == "lost" or item["share_contact"]:
+            result["contact"] = item["contact"]
+        results.append(result)
+    return {"items": results}
 
 
 @router.get("/items")
 @router.get("/listings")
 def api_list_items(
+    user: CurrentUser,
     kind: Optional[str] = None,
     type: Optional[str] = None,
     category: Optional[str] = None,
@@ -222,6 +220,7 @@ def api_list_items(
     if category and category not in CATEGORIES:
         raise HTTPException(status_code=400, detail=f"category must be one of {sorted(CATEGORIES)}")
     items = list_items(
+        owner_id=user["id"],
         kind=kind,
         category=category,
         q=q,
@@ -235,11 +234,39 @@ def api_list_items(
 
 @router.get("/items/{item_id}")
 @router.get("/listings/{item_id}")
-def api_get_item(item_id: str) -> dict:
+def api_get_item(item_id: str, session_token: SessionCookie = None) -> dict:
+    return public_item(visible_item(item_id, session_token))
+
+
+def visible_item(item_id: str, session_token: str | None) -> dict:
     item = get_item(item_id)
+    if item:
+        user = get_user_by_session(session_token) if session_token else None
+        if not user or user["id"] != item["owner_id"]:
+            item = None
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
-    return public_item(item)
+    return item
+
+
+@router.get("/items/{item_id}/image")
+def item_image(item_id: str, session_token: SessionCookie = None):
+    item = visible_item(item_id, session_token)
+    return FileResponse(
+        ensure_local_image(item), headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.get("/notifications")
+def notifications(user: CurrentUser, response: Response) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"notifications": list_notifications(user["id"])}
+
+
+def refresh_matches(item):
+    matches = find_matches_for_item(item["id"], limit=100) if item["status"] == "open" else []
+    sync_notifications(item, matches)
+    return []  # Matching never exposes another account’s report.
 
 
 @router.post("/items", status_code=201)
@@ -248,7 +275,7 @@ async def api_create_item(
     user: CurrentUser,
     kind: str = Form(...),
     title: str = Form(...),
-    description: str = Form(...),
+    description: str = Form(""),
     category: str = Form(...),
     color: str = Form(...),
     location: str = Form(...),
@@ -269,12 +296,14 @@ async def api_create_item(
         raise HTTPException(status_code=400, detail=detail) from exc
 
     try:
+        if not (contact or "").strip():
+            raise ValueError("Please provide a contact.")
         stored_image = await save_upload(image)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
-        ImageMatcher().load_image(stored_image.path)
+        await run_in_threadpool(ImageMatcher().file_signature, stored_image.path)
     except VisionDependencyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
@@ -292,12 +321,12 @@ async def api_create_item(
             event_date=event_date,
             owner_id=user["id"],
             owner_name=(owner_name or user["display_name"]).strip(),
-            contact=(contact or user["email"]).strip(),
+            contact=contact.strip(),
             image_path=str(stored_image.path),
             image_url=stored_image.url,
         )
     )
-    return {"item": public_item(item), "matches": public_matches(find_matches_for_item(item["id"]))}
+    return {"item": public_item(item), "matches": await run_in_threadpool(refresh_matches, item)}
 
 
 @router.patch("/items/{item_id}")
@@ -314,8 +343,11 @@ def api_update_item(
     campus_zone: Optional[str] = Form(None),
     event_date: Optional[str] = Form(None),
     status: Optional[str] = Form(None),
+    contact: Optional[str] = Form(None),
 ) -> dict:
-    ensure_owner(item_id, user)
+    original = ensure_owner(item_id, user)
+    if kind is not None and kind != original["kind"]:
+        raise HTTPException(400, "Report type cannot be changed.")
     updates = validate_item_fields(
         {
             "kind": kind.strip() if kind else None,
@@ -329,9 +361,14 @@ def api_update_item(
             "status": status.strip().lower() if status else None,
         }
     )
+    if contact is not None:
+        if not contact.strip():
+            raise HTTPException(400, "Contact is required.")
+        updates.update(contact=contact.strip(), share_contact=int(original["kind"] == "found"))
     item = update_item(item_id, user["id"], updates)
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
+    refresh_matches(item)
     return {"item": public_item(item)}
 
 
@@ -357,30 +394,26 @@ def api_resolve_item(item_id: str, user: CurrentUser) -> dict:
 
 @router.get("/items/{item_id}/matches")
 @router.get("/listings/{item_id}/matches")
-def api_item_matches(item_id: str) -> list[dict]:
-    if not get_item(item_id):
-        raise HTTPException(status_code=404, detail="Item not found")
+def api_item_matches(item_id: str, user: CurrentUser) -> list[dict]:
+    return refresh_matches(ensure_owner(item_id, user))
+
+
+
+@router.get("/items/{item_id}/report", response_class=HTMLResponse)
+def api_report(item_id: str, user: CurrentUser, found_id: Optional[str] = None):
+    from app.services.report import render_report
+
+    item = ensure_owner(item_id, user)
+    found = None
+    if found_id is not None:
+        allowed = any(
+            n["lost_id"] == item_id and n["found_id"] == found_id
+            for n in list_notifications(user["id"])
+        )
+        found = get_item(found_id) if allowed else None
+        if not found:
+            raise HTTPException(404, "Match no longer available.")
     try:
-        matches = find_matches_for_item(item_id)
-    except VisionDependencyError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return public_matches(matches)
-
-
-@router.post("/search/image")
-async def api_search_image(
-    target_kind: Optional[str] = OPTIONAL_TARGET_KIND,
-    image: UploadFile = IMAGE_UPLOAD,
-) -> list[dict]:
-    if target_kind not in {None, "lost", "found"}:
-        raise HTTPException(status_code=400, detail="target_kind must be lost or found")
-
-    contents = await image.read()
-    try:
-        query_image = ImageMatcher().image_from_bytes(contents)
-        matches = find_matches_for_image(query_image, target_kind=target_kind)
-    except VisionDependencyError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return public_matches(matches)
+        return HTMLResponse(render_report(item, found))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, "Unable to analyze this photo.") from exc

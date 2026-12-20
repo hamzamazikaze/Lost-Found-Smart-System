@@ -49,6 +49,7 @@ def submit_item(client: TestClient, image_path: Path, kind: str, title: str):
             "/api/items",
             data={
                 "kind": kind,
+                "contact": "0600000000",
                 "title": title,
                 "description": "Test item with visible markings",
                 "category": "other",
@@ -66,6 +67,8 @@ def test_homepage_renders(client: TestClient) -> None:
     assert response.status_code == 200
     assert "Find what's lost." in response.text
     assert "Create account" in response.text
+    assert "/static/app.js?v=" in response.text
+    assert response.headers["cache-control"] == "no-cache"
 
 
 def test_auth_flow_and_protected_posting(client: TestClient, tmp_path: Path) -> None:
@@ -101,18 +104,51 @@ def test_create_item_and_return_matches(client: TestClient, tmp_path: Path) -> N
     found_response = submit_item(client, found_image, "found", "Found bottle")
     assert found_response.status_code == 201
 
+    found = found_response.json()["item"]
+    assert client.get(found["image_url"]).status_code == 200
+    signup(client, "lost@example.com")
+    assert client.get(found["image_url"]).status_code == 404
+    assert client.get("/api/items/" + found["id"]).status_code == 404
+    assert not client.get("/api/items").json()["items"]
     lost_response = submit_item(client, lost_image, "lost", "Lost bottle")
     assert lost_response.status_code == 201
     payload = lost_response.json()
 
     assert payload["item"]["kind"] == "lost"
     assert "contact" not in payload["item"]
-    assert payload["matches"]
-    assert payload["matches"][0]["item"]["title"] == "Found bottle"
+    assert payload["matches"] == []
+    alerts = client.get("/api/notifications").json()["notifications"]
+    from app.services.search import find_matches_for_item
+    match = find_matches_for_item(payload["item"]["id"])[0]
+    assert alerts == [
+        {"title": "Lost bottle", "finder": "Student", "contact": "0600000000",
+         "lost_id": payload["item"]["id"], "found_id": found["id"], "score": match.score}
+    ]
+    url = "/api/items/" + payload["item"]["id"] + "/report"
+    assert client.get(url).status_code == 200
+    assert client.get(url + "?found_id=unknown").status_code == 404
+    pair = url + "?found_id=" + found["id"]
+    report = client.get(pair)
+    assert report.status_code == 200
+    assert f"{match.score * 100:.2f} %" in report.text
+    assert "RANSAC" in report.text and "silhouette" in report.text
+    assert "Found bottle" not in report.text and "0600000000" not in report.text
+    assert "no-store" in report.headers["cache-control"]
+    signup(client, "other@example.com")
+    assert client.get(pair).status_code == 403
+    assert not client.get("/api/notifications").json()["notifications"]
 
     list_response = client.get("/api/v1/listings?type=lost&q=bottle&campus_zone=library")
     assert list_response.status_code == 200
-    assert len(list_response.json()["items"]) == 1
+    assert list_response.json()["items"] == []
+    lost_id = payload["item"]["id"]
+    assert client.get("/api/items/" + lost_id).status_code == 404
+    assert client.get(payload["item"]["image_url"]).status_code == 404
+    assert client.get("/api/items/mine").json()["items"] == []
+    assert client.post("/api/search/image").status_code == 404
+    client.cookies.clear()
+    assert client.get("/api/items").status_code == 401
+    assert client.get("/api/notifications").status_code == 401
 
 
 def test_owner_can_update_and_delete_own_items(client: TestClient, tmp_path: Path) -> None:
@@ -170,3 +206,50 @@ def test_users_cannot_manage_other_users_items(client: TestClient, tmp_path: Pat
 
     assert update_response.status_code == 403
     assert delete_response.status_code == 403
+
+
+def test_lost_first(client: TestClient, tmp_path: Path) -> None:
+    signup(client)
+    path = tmp_path / "item.png"
+    make_image(path, (50, 90, 210))
+    lost = submit_item(client, path, "lost", "Bottle").json()["item"]
+    finder = TestClient(client.app)
+    signup(finder, "finder@example.com")
+    result = submit_item(finder, path, "found", "Private").json()
+    assert result["matches"] == []
+    found = result["item"]
+    assert finder.get("/api/items/" + found["id"] + "/matches").json() == []
+    assert finder.get("/api/items/mine").json()["items"][0]["id"] == found["id"]
+    assert not finder.get("/api/notifications").json()["notifications"]
+    assert client.get("/api/notifications").json()["notifications"][0]["title"] == "Bottle"
+    assert finder.patch("/api/items/" + found["id"], data={"contact": "new"}).is_success
+    assert client.get("/api/notifications").json()["notifications"][0]["contact"] == "new"
+    assert client.post("/api/items/" + lost["id"] + "/resolve").is_success
+    assert not client.get("/api/notifications").json()["notifications"]
+
+
+def test_account_survives_restart(client, tmp_path, monkeypatch):
+    from app.main import app
+
+    signup(client)
+    user_id = client.get("/api/auth/me").json()["user"]["id"]
+    client.post("/api/auth/logout")
+    monkeypatch.chdir(tmp_path)
+    with TestClient(app) as fresh:
+        credentials = {"email": "Student@example.com", "password": "correct-horse-battery"}
+        duplicate = fresh.post("/api/auth/signup", data={**credentials, "display_name": "Test"})
+        assert duplicate.status_code == 409
+        assert fresh.get("/api/auth/me").status_code == 401
+        logged_in = fresh.post("/api/auth/login", data=credentials)
+        assert logged_in.json()["user"]["id"] == user_id
+
+
+def test_default_storage_is_stable(tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.delenv("LOSTFOUND_DB_PATH", raising=False)
+    monkeypatch.delenv("LOSTFOUND_UPLOAD_DIR", raising=False)
+    before = get_settings()
+    monkeypatch.chdir(tmp_path)
+    assert get_settings().db_path.resolve() == before.db_path
+    assert get_settings().upload_dir.resolve() == before.upload_dir
