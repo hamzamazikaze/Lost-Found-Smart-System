@@ -1,235 +1,161 @@
-# Recovr
+# Recovr · Lost & Found Smart System
 
-Recovr is a lost-and-found web app that uses OpenCV to match uploaded item photos against active lost and found reports. It is designed as a scoped SWE intern portfolio project: simple to run, easy to review on GitHub, and technical enough to discuss system design, APIs, computer vision, testing, privacy, and product tradeoffs.
+Recovr compares photos of lost and found objects and privately notifies the person who reported a loss. A match report shows which colors, local details and visual features contributed to the score.
 
-## Highlights
+[Quick start](#quick-start) · [Try a match](#try-a-match) · [Computer vision](#computer-vision) · [Database](#database) · [Tests](#tests)
 
-- Report lost or found items with category, location, campus zone, date, and a photo.
-- Automatically rank likely matches from the opposite report type.
-- Explain each match score with image and metadata signals.
-- Search active listings by text, category, type, campus zone, and cursor.
-- Hide contact details in public listing and match responses.
-- Start on a polished landing page, create an account or log in, then browse open reports.
-- View your own posts, edit listing details, mark items resolved, and delete stale reports.
-- Store passwords as salted PBKDF2-HMAC-SHA256 hashes and sessions as HttpOnly cookies backed by server-side records.
-- Use the REST API directly through FastAPI's generated docs.
-- Run deterministic tests with generated images.
-- Start locally with Python or Docker.
+## How it works
 
-## Tech Stack
+1. **New report** — Choose Lost or Found. Enter a title, category, color, location, campus zone, date and contact. Upload a photo or use **Take photo** to capture and preview one.
+2. **My reports** — Review your own reports, edit details, resolve an item or delete a report. **View rapport** shows the original photo, isolated object, dominant colors and ORB points.
+3. **Notifications** — When another account reports a likely match, the person who lost the item sees the finder's display name, contact and match score. Higher scores appear first.
+4. **View rapport** — Open a match to inspect the comparison and print it or save it as a PDF. The finder’s object appears as a silhouette in its dominant color. Their original photo stays private.
 
-- Backend: FastAPI
-- Storage: SQLite plus local image uploads for development; Supabase Postgres and Storage for hosted deployments
-- Computer vision: OpenCV ORB features, perceptual hashing, HSV histograms
-- Frontend: server-rendered HTML with vanilla JavaScript
-- Testing: pytest, FastAPI TestClient, generated OpenCV fixtures
+**Contact sharing is automatic for matching found reports.** Choose a contact you are comfortable sharing. A high score indicates visual similarity. Verify distinguishing details before handing over an item.
 
-The UI follows the Recovr Figma direction: an off-white paper landing page, thin sketch-like borders, serif headings, muted blue-gray action states, a real login gate, and listing cards styled like scanned logbook entries.
+## Quick start
 
-The referenced product spec describes a larger production system with Next.js, Django REST Framework, PostgreSQL, pgvector, Redis, Celery, object storage, auth, messaging, and notifications. This repository intentionally implements the recruiting MVP path first: local setup, full listing-to-match flow, privacy-aware public responses, and a documented upgrade path. See [docs/SPEC_ALIGNMENT.md](docs/SPEC_ALIGNMENT.md).
+Use Python 3.11 and run commands from the directory containing `app/`. The base installation uses OpenCV and requires no model downloads.
+
+### Windows · PowerShell
+
+```powershell
+git clone https://github.com/hamzamazikaze/Lost-Found-Smart-System.git
+Set-Location Lost-Found-Smart-System
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8083
+```
+
+### macOS and Linux
+
+```bash
+git clone https://github.com/hamzamazikaze/Lost-Found-Smart-System.git
+cd Lost-Found-Smart-System
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8083
+```
+
+Open [Recovr](http://127.0.0.1:8083/), [interactive API docs](http://127.0.0.1:8083/docs) or the [health check](http://127.0.0.1:8083/api/health). The app creates its database and upload directory on first launch.
+
+### Enable U²-Net and DINOv2
+
+Stop the server with **Ctrl+C**. In the same environment, install the optional dependencies and download the pretrained weights once.
+
+```bash
+python -m pip install -r requirements-dino.txt
+python -c "from huggingface_hub import snapshot_download; snapshot_download('facebook/dinov2-small', allow_patterns=['config.json','preprocessor_config.json','model.safetensors'])"
+python -c "from pathlib import Path; from urllib.request import urlretrieve; p=Path('work/models/u2netp.onnx'); p.parent.mkdir(parents=True, exist_ok=True); urlretrieve('https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx', p)"
+python -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('work/models/u2netp.onnx').read_bytes()).hexdigest())"
+```
+
+Check that the U²-Net file has SHA-256 digest `309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8`. Restart with the same Uvicorn command. Both models run locally. Recovr uses pretrained weights for inference. This repository contains no custom training pipeline.
+
+## Try a match
+
+Use two browser profiles so that each account has its own session.
+
+- In profile A, create an account and report a **Lost** item. Use a clear photo of a distinctive object.
+- In profile B, create a different account and report the same object as **Found**. For a first test, use the same photo, category and date with a test contact.
+- Return to profile A and open **Notifications**. The page checks for updates every 20 seconds while visible. Open **View rapport** to inspect the score.
+- Repeat with a different angle or background. Resolve the report to remove it from active notifications.
+
+If the camera is blocked, allow camera access in the browser or use **Upload photo**. Use localhost or HTTPS for live camera access. The interface uses a single column up to 430 pixels wide on both phones and computers.
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    User["User reports item"] --> UI["Browser UI"]
-    UI --> Auth["Signup / login"]
-    Auth --> Sessions["HttpOnly session cookie"]
-    Sessions --> API["FastAPI routes"]
-    UI --> API
-    API --> Store["SQLite item records"]
-    API --> Users["SQLite users + hashed sessions"]
-    API --> Files["Local image storage"]
-    API --> Manage["Owner-only edit/delete"]
-    API --> Matcher["OpenCV matcher"]
-    Matcher --> Features["ORB + hash + color histogram"]
-    Matcher --> Ranked["Ranked likely matches"]
-    Ranked --> UI
+flowchart TD
+    UI["Jinja2 · HTML · CSS · JavaScript"] --> API["FastAPI"]
+    API --> DB[("SQLite or PostgreSQL")]
+    API --> Files["Local uploads or private Supabase Storage"]
+    API --> Mask["U²-Net or Otsu segmentation"]
+    Mask --> CV["OpenCV · HSV · average hash · ORB + RANSAC"]
+    Mask --> DINO["Optional DINOv2 embeddings"]
+    CV --> Match["Visual score and metadata bonuses"]
+    DINO --> Match
+    DB -->|Open candidates| Match
+    Match -->|Accepted pairs and scores| DB
+    DB -->|Private notifications| API
+    API --> UI
 ```
 
-The matching pipeline intentionally uses explainable image retrieval instead of a downloaded black-box model. For each image, Recovr computes:
+FastAPI calls the vision modules in the same Python application. The [API routes](app/api.py) check ownership, the [repository](app/repository.py) handles SQL, and the [report renderer](app/services/report.py) builds the visual explanation.
 
-- ORB descriptors for local visual details.
-- An average perceptual hash for coarse object shape.
-- An HSV color histogram for dominant color similarity.
+## Computer vision
 
-Scores are weighted and returned with a short explanation such as `features=0.62, shape=0.84, color=0.77`.
+[Segmentation](app/services/segmentation.py) isolates the largest valid foreground component. U²-Net Small predicts a mask. Otsu thresholding provides a fallback when the model is missing or the mask is unusable. The foreground may be wrong in cluttered scenes. Check **Objet isolé** in the report.
 
-More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The [matcher](app/services/matcher.py) combines four signals.
 
-Hosting setup is in [docs/HOSTING.md](docs/HOSTING.md).
+| Signal | What it compares | Hybrid weight | OpenCV only |
+|---|---|---:|---:|
+| [DINOv2 Small](app/services/dino.py) | Cosine similarity of normalized 384-dimensional embeddings | 55% | — |
+| ORB + RANSAC | Local details consistent with a geometric transformation | 22.5% | 50% |
+| Color | Masked HSV correlation and hue–saturation overlap | 11.25% | 25% |
+| Average hash | Relative brightness patterns in an 8 × 8 grid | 11.25% | 25% |
 
-## Quick Start
+ORB uses Hamming distance, a 0.75 ratio test and reciprocal matches. RANSAC estimates a partial affine transformation with a four-pixel tolerance. Geometric support requires at least eight inliers and a 40% inlier ratio. In hybrid mode, fewer than eight reciprocal pairs exclude ORB and redistribute its weight proportionally.
+
+[Candidate ranking](app/services/search.py) considers up to 100 recent open reports of the opposite type and skips the same account. The score gains 8 points for the same category, 5 for the same specified zone and 4 for the same date, capped at 100%. The default threshold is 42%. A DINOv2 similarity below 0.60 also requires geometric support.
+
+These thresholds are initial heuristics. A similarity score is neither a probability of ownership nor a measured accuracy rate. Visually identical products can produce false matches.
+
+### Inspect a comparison locally
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
+python inspect_match.py --photos lost.jpg found.jpg
+python inspect_match.py --list
+```
+
+Use `python inspect_match.py --ids LOST_ID FOUND_ID` with two IDs from the list to include metadata. Without arguments, the tool uses the latest open report of each type. Open `work/vision/comparison.html` for the visual report or `work/vision/features.json` for the vectors and point coordinates. Both files are overwritten on each run. Keep them private because the local diagnostic includes both original images and their features.
+
+## Database
+
+The [schema](app/db.py) uses four tables.
+
+| Table | Stored data |
+|---|---|
+| `users` | Unique email, display name, salted PBKDF2-HMAC-SHA256 password hash and creation time |
+| `sessions` | Hashed session token, user ID and expiry |
+| `items` | Owner ID, lost/found type, report details, contact, sharing flag, image references and status |
+| `notifications` | Lost ID, found ID and match score. The ID pair is the primary key. |
+
+The database stores image references. Uploaded files live separately. The process caches up to 128 image signatures in memory. Notifications store the score at matching time, while the comparison report recalculates it on opening.
+
+| Setting | Default or purpose |
+|---|---|
+| `LOSTFOUND_DB_PATH` | `data/lost_found.db` in the project |
+| `LOSTFOUND_UPLOAD_DIR` | `data/uploads/` in the project |
+| `DATABASE_URL` | Optional PostgreSQL connection, takes precedence over SQLite |
+| `LOSTFOUND_MATCH_THRESHOLD` | `0.42` |
+| `LOSTFOUND_DINO` | Set to `off` to disable DINOv2 |
+| `LOSTFOUND_SESSION_DAYS` | `7` |
+| `LOSTFOUND_COOKIE_SECURE` | Set to `true` for HTTPS deployments |
+
+Back up the database and uploads together. A session expiring does not delete an account. The optional [Windows sharing launcher](share.py) expects an existing `%LOCALAPPDATA%\RecovrShared\shared.db`, separate uploads and a sibling `.venv-dino` environment for the command file. It backs up the database before starting a temporary Cloudflare tunnel. The local quick start works independently of that launcher.
+
+## API and tests
+
+The app exposes routes under both `/api` and `/api/v1`. Sign in before accessing reports. Creation uses multipart form data with a required photo and contact.
+
+| Method | Route | Purpose |
+|---|---|---|
+| POST | `/api/auth/signup`, `/api/auth/login`, `/api/auth/logout` | Manage the session |
+| POST | `/api/items` | Save a report and run matching |
+| GET | `/api/items/mine` | List your reports |
+| PATCH / DELETE | `/api/items/{id}` | Edit or remove your report |
+| GET | `/api/notifications` | Read active matches and finder contacts |
+| GET | `/api/items/{id}/report` | Inspect your item or add `?found_id=...` for an authorized match |
+
+### Tests
+
+```bash
 python -m pip install -e ".[dev]"
-uvicorn app.main:app --reload
+python -m pytest -q
 ```
 
-Open:
-
-- App: http://127.0.0.1:8000
-- API docs: http://127.0.0.1:8000/docs
-
-From the landing page, choose **Log in**, switch to **Create account**, and create a local account. The app will attach your account identity to new reports and keep contact details out of public API responses.
-
-## Docker
-
-```bash
-docker compose up --build
-```
-
-Then open http://127.0.0.1:8000.
-
-## Publish to GitHub
-
-```bash
-git init
-git add .
-git commit -m "Build Recovr OpenCV lost-and-found MVP"
-git branch -M main
-git remote add origin https://github.com/Zashaan/Recovr.git
-git push -u origin main
-```
-
-If you use the GitHub CLI, replace the remote steps with:
-
-```bash
-gh repo create Recovr --public --source=. --remote=origin --push
-```
-
-## Tests
-
-```bash
-pytest
-ruff check .
-```
-
-The tests create simple synthetic item photos and verify that visually similar items score higher than unrelated ones.
-
-## Authentication and Security
-
-Recovr stores users in SQLite for the MVP. Passwords are never stored directly: each password is hashed with a unique salt using PBKDF2-HMAC-SHA256. Login creates a random session token, stores only its SHA-256 hash server-side, and sends the original token to the browser in an `HttpOnly`, `SameSite=Strict` cookie. Public listing and match responses redact internal user ids and contact details.
-
-For local development, `LOSTFOUND_COOKIE_SECURE=false` allows cookies over `http://127.0.0.1`. In production, run behind HTTPS and set `LOSTFOUND_COOKIE_SECURE=true`.
-
-## API Examples
-
-Create a report:
-
-```bash
-curl -c cookies.txt -X POST http://127.0.0.1:8000/api/auth/signup \
-  -F display_name="Alex" \
-  -F email="alex@example.com" \
-  -F password="correct-horse-battery"
-
-curl -X POST http://127.0.0.1:8000/api/items \
-  -b cookies.txt \
-  -F kind=lost \
-  -F title="Black Hydro Flask" \
-  -F description="Bottle with two laptop stickers" \
-  -F category=other \
-  -F color=black \
-  -F location="Engineering library" \
-  -F campus_zone="engineering" \
-  -F event_date="2026-08-21" \
-  -F image=@/path/to/photo.jpg
-```
-
-Get matches:
-
-```bash
-curl http://127.0.0.1:8000/api/v1/listings/{item_id}/matches
-```
-
-Search active listings:
-
-```bash
-curl "http://127.0.0.1:8000/api/v1/listings?type=found&category=keys&q=dorm&campus_zone=north"
-```
-
-List your own posts:
-
-```bash
-curl -b cookies.txt http://127.0.0.1:8000/api/items/mine
-```
-
-Update one of your posts:
-
-```bash
-curl -X PATCH http://127.0.0.1:8000/api/items/{item_id} \
-  -b cookies.txt \
-  -F title="Updated Hydro Flask" \
-  -F status=resolved
-```
-
-Delete one of your posts:
-
-```bash
-curl -X DELETE http://127.0.0.1:8000/api/items/{item_id} -b cookies.txt
-```
-
-## Project Scope and Tradeoffs
-
-This MVP optimizes for a clean recruiting demo:
-
-- SQLite is enough for local demos and GitHub review.
-- Local image storage avoids cloud credentials.
-- OpenCV matching is transparent and works without a training dataset.
-- Accounts, private contact details, and server-side sessions are implemented without external identity dependencies.
-- Pairwise scoring is acceptable for small campus-scale demos; production should cache signatures and use vector search.
-
-Production improvements would include email verification, password reset, CSRF tokens for cross-site deployments, in-app messaging, Cloudflare R2/S3 storage, saved image embeddings, approximate nearest-neighbor search with pgvector, admin moderation, daily match digests, and a semantic embedding model such as CLIP or MobileNet.
-
-## Repository Structure
-
-```text
-app/
-  api.py                 FastAPI JSON routes
-  db.py                  SQLite schema and connection helpers
-  main.py                app startup and web UI route
-  repository.py          persistence functions
-  services/
-    image_store.py       upload handling
-    matcher.py           OpenCV image matching
-    search.py            candidate ranking
-  static/                browser UI assets
-  templates/             HTML template
-docs/
-  ARCHITECTURE.md        system design and scaling notes
-  PORTFOLIO_COPY.md      resume and website descriptions
-tests/                   matcher and API tests
-```
-
-## Portfolio Positioning
-
-Use the copy in [docs/PORTFOLIO_COPY.md](docs/PORTFOLIO_COPY.md) for resume bullets, a personal website description, and a GitHub tagline.
-
-## Local DINOv2 matching
-
-Install the optional environment and download the model once from the project directory.
-
-```powershell
-python -m pip install -r requirements-dino.txt
-python -c "from huggingface_hub import snapshot_download; snapshot_download('facebook/dinov2-small', allow_patterns=['config.json','preprocessor_config.json','model.safetensors'])"
-python -m uvicorn app.main:app --port 8083
-```
-
-Inference uses local files only. Set LOSTFOUND_DINO=off to disable it. Without the model or its packages the application falls back to OpenCV. The hybrid visual score uses 55% DINOv2 cosine similarity and 45% OpenCV (ORB with RANSAC, average hash and HSV). With fewer than eight mutual pairs, the hybrid score drops ORB and normalizes the remaining weights. Color averages full HSV correlation and hue/saturation overlap. Unknown zones earn no bonus. A cosine below 0.60 requires geometric support. Metadata bonuses and the configured threshold apply afterward. These are initial heuristics. Validate on labelled photos before relying on matches to distinguish identical models.
-
-### Foreground segmentation
-
-Keep U2-Net Small in the local model directory. Run these commands once from the repository root.
-
-```powershell
-New-Item -ItemType Directory -Force work/models
-curl.exe -fL https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx -o work/models/u2netp.onnx
-Get-FileHash work/models/u2netp.onnx
-```
-
-Expected SHA256 is 309C8469258DDA742793DCE0EBEA8E6DD393174F89934733ECC8B14C76F4DDD8.
-Restart the server after adding the file. Without the model, the fallback uses Otsu thresholding.
-Run `python inspect_match.py` to inspect the mask in `work/vision/comparison.html`.
+The [tests](tests/) use temporary databases and generated images to check login persistence, report privacy, notification delivery, foreground masking and matching behavior.
